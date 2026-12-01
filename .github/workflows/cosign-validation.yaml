@@ -49,15 +49,14 @@ jobs:
         working-directory: release
         run: |
           for f in clusterctl-*; do
-            cosign sign-blob --yes --output-signature "${f}.sig" --output-certificate "${f}.cert" "${f}"
+            cosign sign-blob --yes --bundle "${f}.sigstore.json" "${f}"
           done
           ls -l
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # tag=v7.0.2
         with:
           name: clusterctl-signatures
           path: |
-            release/*.sig
-            release/*.cert
+            release/*.sigstore.json
           if-no-files-found: error
 
   verify:
@@ -79,10 +78,9 @@ jobs:
         working-directory: release
         run: |
           for f in clusterctl-*; do
-            case "$f" in *.sig|*.cert) continue;; esac
+            case "$f" in *.sigstore.json) continue;; esac
             cosign verify-blob \
-              --certificate "${f}.cert" \
-              --signature "${f}.sig" \
+              --bundle "${f}.sigstore.json" \
               --certificate-identity "https://github.com/${{ github.repository }}/.github/workflows/cosign-validation.yaml@${{ github.ref }}" \
               --certificate-oidc-issuer https://token.actions.githubusercontent.com \
               "${f}"
@@ -92,8 +90,7 @@ jobs:
         run: |
           echo tampered >> clusterctl-linux-amd64
           if cosign verify-blob \
-            --certificate clusterctl-linux-amd64.cert \
-            --signature clusterctl-linux-amd64.sig \
+            --bundle clusterctl-linux-amd64.sigstore.json \
             --certificate-identity "https://github.com/${{ github.repository }}/.github/workflows/cosign-validation.yaml@${{ github.ref }}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             clusterctl-linux-amd64; then

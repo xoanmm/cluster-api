@@ -1,0 +1,101 @@
+name: Cosign validation (fork only, throwaway)
+
+on:
+  push:
+    branches:
+      - test/cosign-validation
+  workflow_dispatch:
+
+# Remove all permissions from GITHUB_TOKEN except metadata.
+permissions: {}
+
+jobs:
+  build:
+    name: build binaries
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # No id-token: this job runs the repo build machinery.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Calculate go version
+        run: echo "go_version=$(make go-version)" >> $GITHUB_ENV
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # tag=v7.1.0
+        with:
+          go-version: ${{ env.go_version }}
+      - name: Build release binaries
+        run: GIT_VERSION=v9.9.9-fake make release-binaries
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # tag=v7.0.2
+        with:
+          name: clusterctl-binaries
+          path: _output/release/clusterctl-*
+          if-no-files-found: error
+
+  sign:
+    name: sign binaries
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      id-token: write # Keyless signing only. No contents permission, no repository access.
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # tag=v8.0.2
+        with:
+          name: clusterctl-binaries
+          path: release
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # tag=v4.1.4
+      - name: Sign binaries
+        working-directory: release
+        run: |
+          for f in clusterctl-*; do
+            cosign sign-blob --yes --output-signature "${f}.sig" --output-certificate "${f}.cert" "${f}"
+          done
+          ls -l
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # tag=v7.0.2
+        with:
+          name: clusterctl-signatures
+          path: |
+            release/*.sig
+            release/*.cert
+          if-no-files-found: error
+
+  verify:
+    name: verify signatures as a user would
+    runs-on: ubuntu-latest
+    needs: sign
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # tag=v8.0.2
+        with:
+          name: clusterctl-binaries
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # tag=v8.0.2
+        with:
+          name: clusterctl-signatures
+          path: release
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # tag=v4.1.4
+      - name: Verify signatures
+        working-directory: release
+        run: |
+          for f in clusterctl-*; do
+            case "$f" in *.sig|*.cert) continue;; esac
+            cosign verify-blob \
+              --certificate "${f}.cert" \
+              --signature "${f}.sig" \
+              --certificate-identity "https://github.com/${{ github.repository }}/.github/workflows/cosign-validation.yaml@${{ github.ref }}" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              "${f}"
+          done
+      - name: A tampered binary must fail verification
+        working-directory: release
+        run: |
+          echo tampered >> clusterctl-linux-amd64
+          if cosign verify-blob \
+            --certificate clusterctl-linux-amd64.cert \
+            --signature clusterctl-linux-amd64.sig \
+            --certificate-identity "https://github.com/${{ github.repository }}/.github/workflows/cosign-validation.yaml@${{ github.ref }}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            clusterctl-linux-amd64; then
+            echo "verification of a tampered binary unexpectedly succeeded"; exit 1
+          fi
